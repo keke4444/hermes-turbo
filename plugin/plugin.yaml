@@ -1,0 +1,7 @@
+name: hermes-turbo
+version: "0.1.0"
+description: "Cut Hermes Agent wall-clock time without changing the model or API: batch-first execution discipline, per-turn tool-budget nudges, duplicate/error guards, and an optional strict mode."
+author: "hermes-turbo contributors"
+provides_hooks:
+  - pre_tool_call
+  - transform_tool_result
