@@ -122,6 +122,30 @@ python benchmark/analyze_pi.py --jsonl <pi-session.jsonl> --from 11:02:22 --to 1
 
 ---
 
+## 第二次实测：题测2「采一朵花，送给艾达（1）」（三次同时计时）
+
+同一 prompt、同一 zip（`w2.rev.flower-for-ada-1.zip`）、同时启动（启动时间差 3ms）、各自独立目录。三轮结果（同一 API/模型，单次波动很大）：
+
+| 轮次 | Pi 耗时 | Hermes 耗时 | Pi API 次数 / 输出 token | Hermes API 次数 / 输出 token | Hermes 工具耗时 |
+|---|---|---|---|---|---|
+| v0.1 | 212.2s | 248.7s | 25 / 18,192 | 33 / 17,047 | 17.4s |
+| v0.2 | 282.2s | 465.3s | 32 / 18,467 | 26 / 57,909 | 13.8s |
+| v0.3 | 147.6s | 294.7s | 18 / 8,561 | 26 / 19,322 | 11.2s |
+| 平均 | **214.0s** | **336.2s** | 25 / 15,073 | 28.3 / 31,426 | 14.1s |
+
+- v0.1：Hermes 差距从修复前 +120% 缩到 +17%；隐藏后台请求为 0，`execute_code` 为 0。
+- v0.2：新增 anti-probe/命令形状检测后，调用次数降到 26、工具耗时降到 13.8s，但模型改为内联写超长脚本/unicorn 模拟，单轮输出 token 暴涨到 57,909（单次 40s），总耗时反而变慢——说明**输出 token 是新的主要变量**。
+- v0.3：新增 `post_api_request` 输出膨胀守卫 + 收紧 anti-probe 措辞后，输出 token 回落到 19,322，工具耗时 11.2s，API 调用 26 次；本轮 Pi 只用 18 次调用（147.6s），单轮波动明显，需多次取平均。
+
+两轮都解出同一 flag：`flag{Junk_C0d3s_4Re_345y_t0_rEc0gn1Ze!!}`。
+
+### v0.2 追加优化
+
+- 插件新增 **anti-probe 检测**：连续 3 次「小 python heredoc / `-c` 探测脚本 + 短输出」时，提示模型停止逐地址试探，一次性 dump sections/imports/strings+xrefs/反汇编到文件再分析；同形状命令重复 4/8/12 次也会提示合并循环。
+- 预算收紧：默认 `budget=20`，检查点 6/10/14/20，超预算每 5 次提示；到预算时改为硬停措辞。
+- terminal 微补丁 v2：Windows drain 轮询 `0.1s→0.01s→0.005s`，`_find_bash` + `_user_tools_first` PATH 组合结果缓存。
+- 本机 `LocalEnvironment.execute("echo hi")`：**0.284s → 0.190s → 0.162s**。
+
 ## 本机实测效果（Windows 11 + Hermes 2026.9.24）
 
 - `terminal_backends.local.LocalEnvironment.execute("echo hi")`：**0.28–0.29s → 0.187–0.191s**（drain 轮询 0.1s→0.01s、退出后 idle poll 3→2、缓存 `_find_bash`）

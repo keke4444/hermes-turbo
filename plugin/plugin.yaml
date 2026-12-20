@@ -5,3 +5,4 @@ author: "hermes-turbo contributors"
 provides_hooks:
   - pre_tool_call
   - transform_tool_result
+  - post_api_request

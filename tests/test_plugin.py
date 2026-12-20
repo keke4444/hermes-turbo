@@ -64,16 +64,30 @@ class TurboPluginTests(unittest.TestCase):
         self.assertIn("pre_tool_call", self.ctx.hooks)
 
     def test_no_nudge_for_first_calls(self):
-        for i in range(7):
+        for i in range(5):
             self.assertIsNone(self.call(i))
 
-    def test_checkpoint_at_8_calls(self):
-        for i in range(7):
+    def test_checkpoint_at_6_calls(self):
+        for i in range(5):
             self.call(i)
-        out = self.call(7)
+        out = self.call(5)
         self.assertIsNotNone(out)
         self.assertIn("[hermes-turbo]", out)
-        self.assertIn("8/24", out)
+        self.assertIn("6/20", out)
+
+    def test_probe_streak_nudge(self):
+        for i in range(2):
+            self.assertIsNone(self.call(i, args={"command": f"python - <<'PY'\nprint({i})\nPY"}))
+        out = self.call(2, args={"command": "python - <<'PY'\nprint(2)\nPY"})
+        self.assertIsNotNone(out)
+        self.assertIn("small probe scripts", out)
+
+    def test_command_shape_repeat_nudge(self):
+        for i in range(3):
+            self.call(i, args={"command": f"python -c \"print('0123456789012345678901234567890123456789', {i})\""})
+        out = self.call(3, args={"command": "python -c \"print('0123456789012345678901234567890123456789', 3)\""})
+        self.assertIsNotNone(out)
+        self.assertIn("same command shape was repeated 4 times", out)
 
     def test_duplicate_call_nudge(self):
         self.assertIsNone(self.call(0, args={"command": "ls"}))
@@ -95,10 +109,18 @@ class TurboPluginTests(unittest.TestCase):
         self.assertIn("execute_code used 3x", out)
 
     def test_turn_reset(self):
-        for i in range(7):
+        for i in range(5):
             self.call(i, turn="t1")
         out = self.call(0, turn="t2")
         self.assertIsNone(out)  # fresh turn, no checkpoint yet
+
+    def test_bloat_guard_nudge(self):
+        self.assertIn("post_api_request", self.ctx.hooks)
+        post = self.ctx.hooks["post_api_request"][0]
+        post(session_id="s1", conversation_id="c1", turn_id="t1", usage={"output_tokens": 4000})
+        out = self.call(0)
+        self.assertIsNotNone(out)
+        self.assertIn("previous reply emitted 4000 output tokens", out)
 
     def test_budget_reached_message(self):
         self.mod._CFG["budget"] = 4
@@ -117,9 +139,9 @@ class TurboPluginTests(unittest.TestCase):
         self.assertEqual(blocked.get("action"), "block")
 
     def test_non_string_result_preserved(self):
-        for i in range(7):
+        for i in range(5):
             self.call(i)
-        out = self.call(7, args={"command": "x"})
+        out = self.call(5, args={"command": "x"})
         self.assertIsInstance(out, str)
         self.assertIn("ok", out)
 

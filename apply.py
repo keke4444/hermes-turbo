@@ -62,50 +62,94 @@ DEFAULTS_ON_UNINSTALL = [
     ("agent.max_turns", "150"),
 ]
 
-# --- runtime micro-patches -------------------------------------------------
+# --- runtime micro-patches (idempotent, applied in order) ------------------
 
-DRAIN_OLD = (
-    "        if proc.poll() is not None:\n"
-    "            idle_after_exit += 1\n"
-    "            if idle_after_exit >= 3:\n"
-    "                return\n"
-    "        time.sleep(0.1)\n"
-)
-DRAIN_NEW = (
-    "        if proc.poll() is not None:\n"
-    "            idle_after_exit += 1\n"
-    "            if idle_after_exit >= 2:\n"
-    "                return\n"
-    "        time.sleep(0.01)\n"
-)
+ENV_OUT = "terminal_backends/environment_output.py"
+LOCAL_PY = "terminal_backends/local.py"
 
-BASH_OLD = (
-    "def _find_bash() -> str:\n"
-    "    \"\"\"Resolve the shell Hermes runs commands with. Owned by pm (the store\n"
-    "    is the authority on bundled bash); this is a thin wrapper over\n"
-    "    pm.shell() for callers that need a bash binary.\"\"\"\n"
-    "    import pm.shell\n"
-    "\n"
-    "    bash = pm.shell.bash()\n"
-    "    if bash:\n"
-    "        return bash\n"
-)
-BASH_NEW = (
-    "_BASH_PATH_CACHE: str | None = None\n"
-    "\n"
-    "\n"
-    "def _find_bash() -> str:\n"
-    "    \"\"\"Resolve the shell Hermes runs commands with (cached: the store path is fixed).\"\"\"\n"
-    "    global _BASH_PATH_CACHE\n"
-    "    if _BASH_PATH_CACHE:\n"
-    "        return _BASH_PATH_CACHE\n"
-    "    import pm.shell\n"
-    "\n"
-    "    bash = pm.shell.bash()\n"
-    "    if bash:\n"
-    "        _BASH_PATH_CACHE = bash\n"
-    "        return bash\n"
-)
+# each entry: (relative path, label, marker, [(old, new), ...])
+RUNTIME_PATCHES = [
+    (
+        ENV_OUT,
+        "windows terminal drain poll 0.1s->0.005s, idle polls 3->2",
+        "time.sleep(0.005)",
+        [
+            (
+                "        if proc.poll() is not None:\n"
+                "            idle_after_exit += 1\n"
+                "            if idle_after_exit >= 3:\n"
+                "                return\n"
+                "        time.sleep(0.1)\n",
+                "        if proc.poll() is not None:\n"
+                "            idle_after_exit += 1\n"
+                "            if idle_after_exit >= 2:\n"
+                "                return\n"
+                "        time.sleep(0.005)\n",
+            ),
+            (
+                "        time.sleep(0.01)\n\n\ndef _start_drain_thread(",
+                "        time.sleep(0.005)\n\n\ndef _start_drain_thread(",
+            ),
+        ],
+    ),
+    (
+        LOCAL_PY,
+        "cache bash lookup",
+        "_BASH_PATH_CACHE",
+        [
+            (
+                "def _find_bash() -> str:\n"
+                "    \"\"\"Resolve the shell Hermes runs commands with. Owned by pm (the store\n"
+                "    is the authority on bundled bash); this is a thin wrapper over\n"
+                "    pm.shell() for callers that need a bash binary.\"\"\"\n"
+                "    import pm.shell\n"
+                "\n"
+                "    bash = pm.shell.bash()\n"
+                "    if bash:\n"
+                "        return bash\n",
+                "_BASH_PATH_CACHE: str | None = None\n"
+                "\n"
+                "\n"
+                "def _find_bash() -> str:\n"
+                "    \"\"\"Resolve the shell Hermes runs commands with (cached: the store path is fixed).\"\"\"\n"
+                "    global _BASH_PATH_CACHE\n"
+                "    if _BASH_PATH_CACHE:\n"
+                "        return _BASH_PATH_CACHE\n"
+                "    import pm.shell\n"
+                "\n"
+                "    bash = pm.shell.bash()\n"
+                "    if bash:\n"
+                "        _BASH_PATH_CACHE = bash\n"
+                "        return bash\n",
+            ),
+        ],
+    ),
+    (
+        LOCAL_PY,
+        "cache _user_tools_first PATH composition",
+        "_USER_TOOLS_FIRST_CACHE",
+        [
+            (
+                "def _user_tools_first(existing_path: str) -> str:",
+                "_USER_TOOLS_FIRST_CACHE: dict[str, str] = {}\n\n\ndef _user_tools_first(existing_path: str) -> str:",
+            ),
+            (
+                "    from pm.user_facing import user_facing_path\n\n    path = user_facing_path(existing_path)",
+                "    cached = _USER_TOOLS_FIRST_CACHE.get(existing_path)\n"
+                "    if cached is not None:\n"
+                "        return cached\n"
+                "    from pm.user_facing import user_facing_path\n\n    path = user_facing_path(existing_path)",
+            ),
+            (
+                "    return os.pathsep.join([*bash_dirs, *rest]) if bash_dirs else path",
+                "    result = os.pathsep.join([*bash_dirs, *rest]) if bash_dirs else path\n"
+                "    if len(_USER_TOOLS_FIRST_CACHE) < 32:\n"
+                "        _USER_TOOLS_FIRST_CACHE[existing_path] = result\n"
+                "    return result",
+            ),
+        ],
+    ),
+]
 
 
 def info(msg: str) -> None:
@@ -221,33 +265,35 @@ def apply_runtime_patch(install_dir: Path | None, home: Path, dry_run: bool) -> 
     manifest = load_manifest(home)
     patched = list(manifest.get("patched", []))
     done = []
-    targets = [
-        (install_dir / "terminal_backends" / "environment_output.py", DRAIN_OLD, DRAIN_NEW, "windows terminal drain poll"),
-        (install_dir / "terminal_backends" / "local.py", BASH_OLD, BASH_NEW, "cache bash lookup"),
-    ]
-    for path, old, new, label in targets:
+    for rel, label, marker, edits in RUNTIME_PATCHES:
+        path = install_dir / rel
         if not path.is_file():
             warn(f"missing {path}; skip {label}")
             continue
         text = path.read_text(encoding="utf-8", errors="replace")
-        if new.splitlines()[0] in text and old not in text:
+        changed = False
+        for old, new in edits:
+            if new in text:
+                continue
+            if old in text:
+                text = text.replace(old, new, 1)
+                changed = True
+        if changed:
+            done.append(label)
+            if dry_run:
+                info(f"would patch {path.name}: {label}")
+            else:
+                bak = path.with_name(path.name + ".hermes-turbo.bak")
+                if not bak.exists():
+                    shutil.copy2(path, bak)
+                path.write_text(text, encoding="utf-8")
+                info(f"patched {path.name}: {label}")
+        elif marker in text:
             info(f"already patched: {label}")
-            continue
-        if old not in text:
+        else:
             warn(f"pattern not found in {path.name}; skip {label} (Hermes version changed?)")
-            continue
-        done.append(label)
-        if dry_run:
-            info(f"would patch {path.name}: {label}")
-            continue
-        bak = path.with_name(path.name + ".hermes-turbo.bak")
-        if not bak.exists():
-            shutil.copy2(path, bak)
-        path.write_text(text.replace(old, new, 1), encoding="utf-8")
-        rel = str(path.relative_to(install_dir))
-        if rel not in patched:
+        if rel not in patched and (changed or marker in text):
             patched.append(rel)
-        info(f"patched {path.name}: {label}")
     if not dry_run:
         manifest["patched"] = patched
         save_manifest(home, manifest)
