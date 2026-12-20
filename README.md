@@ -146,6 +146,23 @@ python benchmark/analyze_pi.py --jsonl <pi-session.jsonl> --from 11:02:22 --to 1
 - terminal 微补丁 v2：Windows drain 轮询 `0.1s→0.01s→0.005s`，`_find_bash` + `_user_tools_first` PATH 组合结果缓存。
 - 本机 `LocalEnvironment.execute("echo hi")`：**0.284s → 0.190s → 0.162s**。
 
+## 第三次实测：两个方向一次给（reverse + crypto，新 API opencode-go / deepseek-v4.1-flash，thinking high，1M 上下文）
+
+同一 prompt 同时包含两道题，同时启动（时间差 4ms），各自独立目录：
+
+| 指标 | Pi | Hermes (hermes-turbo v0.2) |
+|---|---|---|
+| 总耗时 | **1940.1s（32m20s）** | **716.6s（11m57s）** |
+| 主 API 调用 | 128（127 bash） | 54 |
+| 单次 API 平均 | 10.03s | 9.27s |
+| 输出 token | 127,717 | 47,437 |
+| 工具耗时 | 654.6s | 194.0s（terminal 41 次 177.9s / web_search 9 次 15.7s / read_file 1 次） |
+| 额外后台请求 | 0 | 0 |
+| 结果 | crypto ✅，reverse ❌（提交平台返回 incorrect） | crypto ✅，reverse ✅（均提交平台验证 correct） |
+
+两道题：`veryez_xor`（reverse，难度 3）与 `01 欢迎来到密文大陆`（crypto，难度 1）。Hermes 给出的
+`flag{beichu_a7e3_d9f1_c2b8_47a6}` 与 `flag{h3x_w31c0me_bdf64294}` 均被平台判定正确；Pi 给出的 crypto flag 正确，reverse flag `flag{very_ez_xor_is_easy_0006ce}` 被平台判定错误。
+
 ## 本机实测效果（Windows 11 + Hermes 2026.9.24）
 
 - `terminal_backends.local.LocalEnvironment.execute("echo hi")`：**0.28–0.29s → 0.187–0.191s**（drain 轮询 0.1s→0.01s、退出后 idle poll 3→2、缓存 `_find_bash`）
